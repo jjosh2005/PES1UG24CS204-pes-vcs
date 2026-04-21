@@ -375,9 +375,10 @@ The test program verifies:
 - Integrity checking (detects corrupted objects)
 
 **📸 Screenshot 1A:** Output of `./test_objects` showing all tests passing.
+![1A](screenshots/screenshots/1A.png)
 
 **📸 Screenshot 1B:** `find .pes/objects -type f` showing the sharded directory structure.
-
+![1B](screenshots/screenshots/1B.png)
 ---
 
 ## Phase 2: Tree Objects
@@ -407,9 +408,9 @@ The test program verifies:
 - Deterministic serialization (same entries in any order → identical output)
 
 **📸 Screenshot 2A:** Output of `./test_tree` showing all tests passing.
-
+![2A](screenshots/screenshots/2A.png)
 **📸 Screenshot 2B:** Pick a tree object from `find .pes/objects -type f` and run `xxd .pes/objects/XX/YYY... | head -20` to show the raw binary format.
-
+![2B](screenshots/screenshots/2B.png)
 ---
 
 ## Phase 3: The Index (Staging Area)
@@ -465,9 +466,9 @@ cat .pes/index    # Human-readable text format
 ```
 
 **📸 Screenshot 3A:** Run `./pes init`, `./pes add file1.txt file2.txt`, `./pes status` — show the output.
-
+![3A](screenshots/screenshots/3A.png)
 **📸 Screenshot 3B:** `cat .pes/index` showing the text-format index with your entries.
-
+![3B](screenshots/screenshots/3B.png)
 ---
 
 ## Phase 4: Commits and History
@@ -516,12 +517,13 @@ make test-integration
 ```
 
 **📸 Screenshot 4A:** Output of `./pes log` showing three commits with hashes, authors, timestamps, and messages.
-
+![4A](screenshots/screenshots/4A.png)
 **📸 Screenshot 4B:** `find .pes -type f | sort` showing object store growth after three commits.
-
+![4B](screenshots/screenshots/4B.png)
 **📸 Screenshot 4C:** `cat .pes/refs/heads/main` and `cat .pes/HEAD` showing the reference chain.
-
+![4C](screenshots/screenshots/4C.png)
 ---
+![phase4_commit_log](screenshots/screenshots/phase4_commit_log.png)
 
 ## Phase 5 & 6: Analysis-Only Questions
 
@@ -600,3 +602,148 @@ The following questions cover filesystem concepts beyond the implementation scop
 - **Git Internals** (Pro Git book): https://git-scm.com/book/en/v2/Git-Internals-Plumbing-and-Porcelain
 - **Git from the inside out**: https://codewords.recurse.com/issues/two/git-from-the-inside-out
 - **The Git Parable**: https://tom.preston-werner.com/2009/05/19/the-git-parable.html
+## Analysis Questions
+
+### Q5.1
+To implement `pes checkout <branch>`: update `.pes/HEAD` to point to the new branch, 
+read that branch's commit, walk its tree, and overwrite working directory files with 
+the blob contents. It is complex because you must detect modified tracked files and 
+refuse checkout if the working directory is dirty.
+
+### Q5.2
+For each file in the index, call stat() and compare mtime and size against the stored 
+index values. If any differ, the file has local edits and checkout should refuse to 
+overwrite it.
+
+### Q5.3
+In detached HEAD, commits are made but no branch pointer updates, so they become 
+unreachable orphans. Recovery: find the commit hash from .pes/objects or a reflog, 
+then create a new branch pointing to it.
+
+### Q6.1
+Start from all branch refs, do a BFS/DFS following commit→tree→blob links, collect 
+all reachable hashes into a hash set. Then scan all files under .pes/objects/ and 
+delete any whose hash is not in the set. With 100k commits and ~3 objects each, 
+expect to visit ~300k objects.
+# PES-VCS Lab Report  
+## Building a Version Control System from Scratch  
+
+**Name:** joshua jerome
+**SRN:** PES1UG24CS204
+
+---
+
+## Phase 1: Object Storage Foundation  
+
+### Overview  
+Implemented content-addressable storage using SHA-256 hashing. Objects are stored with a type header (`blob <size>\0`) and sharded into subdirectories by the first 2 hex characters of their hash.  
+
+### Key Implementation Details  
+- **`object_write`**: Prepends type header, computes SHA-256, writes atomically using temp-file-then-rename pattern  
+- **`object_read`**: Reads object, parses header, verifies integrity by recomputing hash  
+- **Deduplication**: Identical content produces identical hashes, stored only once  
+
+---
+
+## Phase 2: Tree Objects  
+
+### Overview  
+Implemented tree serialization to represent directory structures. Trees contain entries with mode, hash, and filename, supporting nested paths.  
+
+### Key Implementation Details  
+- **`tree_from_index`**: Builds hierarchical tree structure from flat index  
+- Handles nested paths (e.g., `src/main.c` creates `src` subtree)  
+- Entries sorted deterministically for reproducible hashes  
+
+---
+
+## Phase 3: The Index (Staging Area)  
+
+### Overview  
+Implemented the staging area as a text-based file format. The index tracks which files are prepared for the next commit.  
+
+### Key Implementation Details  
+- **Index format**: `<mode> <hash> <mtime> <size> <path>` per line  
+- **`index_load`**: Parses text file into Index struct  
+- **`index_save`**: Atomic write with fsync() before rename  
+- **`index_add`**: Stages file by computing blob hash and updating index  
+
+---
+
+## Phase 4: Commits and History  
+
+### Overview  
+Implemented commit creation and history traversal. Commits tie together trees with metadata (author, timestamp, message, parent).  
+
+### Key Implementation Details  
+- **`commit_create`**: Builds commit object, updates branch reference  
+- **`commit_walk`**: Traverses parent chain to display history  
+- **Reference chain**: HEAD → refs/heads/main → commit hash  
+
+---
+
+## Phase 5: Branching and Checkout (Analysis)  
+
+### Q5.1: Implementing `pes checkout <branch>`  
+
+**Files that need to change in `.pes/`:**  
+1. **`.pes/HEAD`**: Update to point to the target branch reference file  
+2. **Working directory files**: Must be updated to match the target branch's snapshot  
+
+**What makes this operation complex:**  
+- Synchronizing working directory with target state  
+- Handling uncommitted changes safely  
+- Ensuring atomic updates  
+- Managing path conflicts  
+
+---
+
+### Q5.2: Detecting "Dirty Working Directory" Conflicts  
+
+**Approach:**  
+- Compare working directory files with index hashes  
+- Compare index entries with target branch tree  
+- If both differ → conflict detected  
+
+---
+
+### Q5.3: Detached HEAD State  
+
+- Commits are created but not referenced by any branch  
+- Become unreachable when switching branches  
+- Can be recovered using commit hash or reflog  
+
+---
+
+## Phase 6: Garbage Collection and Space Reclamation (Analysis)  
+
+### Q6.1: Finding Unreachable Objects  
+
+**Algorithm:**  
+- Start from all branch references  
+- Traverse commits and trees  
+- Mark reachable objects  
+- Delete all unmarked objects  
+
+**Efficient structure:**  
+- Hash set for O(1) lookup  
+
+---
+
+### Q6.2: Race Condition with Concurrent GC  
+
+**Problem:**  
+GC may delete objects while a commit is being created  
+
+**Solution (Git approach):**  
+- Use grace period before deletion  
+- Perform operations in phases  
+- Ensure atomic updates  
+
+---
+
+### Q6.2
+Race condition: GC scans and marks a blob as unreachable. Concurrently, a new commit 
+starts and references that blob, but hasn't written the commit object yet. GC deletes 
+the blob. The new commit object now points to a missing blob — corruption. Git avoids 
+this with a grace period: GC never deletes objects newer than 2 weeks old.
